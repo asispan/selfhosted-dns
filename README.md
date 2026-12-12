@@ -105,14 +105,31 @@ Self-hosted, low-latency DNS resolver for a full home network (100+ devices). Ru
 
 ### 1. Run AdGuard Home
 
+Publish the web UI / setup wizard on **localhost only**. Until the wizard is finished, anyone who can reach it can set the admin password and take over the resolver, and Docker-published ports bypass UFW, so a host firewall does not protect a `3300:3000` mapping.
+
+```yaml
+# docker-compose.yml (excerpt)
+services:
+  adguard:
+    ports:
+      - "127.0.0.1:3300:3000"   # setup wizard + admin UI: localhost only, reach via SSH tunnel
+      - "53:53/tcp"
+      - "53:53/udp"
+      # ...DoT/DoQ/DNSCrypt ports as needed
+```
+
 ```bash
 docker compose up -d
 ```
 
 ### 2. Initial setup
 
-1. Open the setup URL (e.g. `http://<vps-ip>:3300`).
-2. Set admin username and password.
+1. From your own machine, open an SSH tunnel to the VPS and keep it running:
+   ```bash
+   ssh -N -L 3300:127.0.0.1:3300 user@<vps-ip>
+   ```
+   Then open `http://localhost:3300` locally. Do not open port 3300 in the VPS/cloud firewall.
+2. Set admin username and a strong, unique password.
 3. Configure:
    - **Admin interface**: `0.0.0.0:3000` (internal)
    - **DNS server**: `0.0.0.0:53`
@@ -131,7 +148,23 @@ In Nginx Proxy Manager, add a **Proxy Host**:
 | Forward port   | `3000`       |
 | SSL            | Let's Encrypt, Force SSL, HTTP/2 |
 
-After that, use the dashboard at `https://adguard.<your-domain>` and restrict or remove direct access to port 3300.
+In NPM, attach an **Access List** to this proxy host (IP allow-list for your home/office ranges, plus basic auth) so the dashboard is not open to the whole internet. Keep `127.0.0.1:3300` as the only direct mapping (or remove it once NPM works) and use the SSH tunnel for break-glass access.
+
+### 4. Don't run an open resolver
+
+Port 53 is published to the internet. Without a client allow-list, anyone can use the VPS as a resolver, including for DNS amplification attacks. In **Settings → DNS settings → Access settings → Allowed clients** (or `AdGuardHome.yaml`), allow only your networks:
+
+```yaml
+dns:
+  allowed_clients:
+    - 203.0.113.0/24          # your home ISP prefix (see NPM-Firewall-Security-Guide for finding it)
+    - 198.51.100.17           # office / other trusted IPs
+    - my-phone                # ClientID, for DoH/DoT from roaming devices
+```
+
+- For phones on changing networks, use [ClientIDs](https://github.com/AdguardTeam/AdGuardHome/wiki/Clients#clientid) (`https://dns.<your-domain>/dns-query/my-phone` or `my-phone.dns.<your-domain>` for DoT) and allow-list the ClientID instead of opening the resolver to `0.0.0.0/0`.
+- DoH requests arrive from NPM, so add NPM's Docker network to `trusted_proxies` so AdGuard sees the real client IP.
+- Optionally restrict port 53 in the VPS firewall to the same ranges.
 
 ---
 
